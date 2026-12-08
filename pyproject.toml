@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "care_ai_issues"
+version = "0.1.0"
+description = "CARE plugin: checks new prescriptions with Claude and reports detected issues"
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+dependencies = ["anthropic>=2.18,<3"]
+
+[tool.setuptools.packages.find]
+include = ["care_ai_issues*"]

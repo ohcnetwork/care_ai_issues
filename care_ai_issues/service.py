@@ -1,0 +1,154 @@
+"""Checks one prescription and saves what the model finds as detected issues."""
+
+import logging
+import time
+
+from django.db import transaction
+from django.db.models import Q
+
+from care.emr.models.detected_issue import DetectedIssue, DetectedIssueResource
+from care.emr.models.encounter import Encounter
+from care.emr.models.medication_request import (
+    MedicationRequest,
+    MedicationRequestPrescription,
+)
+from care.emr.resources.detected_issue.spec import DETECTED_ISSUE_DETAIL_MAX_LENGTH
+from care.users.models import User
+from care_ai_issues.claude import ClaudeOutcome, check_prescription
+from care_ai_issues.context import (
+    CHECKED_STATUSES,
+    CheckContext,
+    ExistingIssue,
+    build_context,
+    existing_issue_identities,
+)
+from care_ai_issues.settings import plugin_settings
+
+logger = logging.getLogger(__name__)
+
+SOURCE = "care_ai_issues"
+
+
+def get_service_account() -> User:
+    """The author of the issues: a service account that cannot sign in."""
+    user, created = User.objects.get_or_create(
+        username=plugin_settings.SERVICE_ACCOUNT_USERNAME,
+        defaults={
+            "first_name": "Claude",
+            "last_name": "AI Check",
+            "is_service_account": True,
+            "is_active": False,
+        },
+    )
+    if created:
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+    return user
+
+
+def prescription_orders(prescription) -> list[MedicationRequest]:
+    """The orders of the prescription that are current medication therapy."""
+    return list(
+        MedicationRequest.objects.filter(
+            prescription=prescription,
+            status__in=CHECKED_STATUSES,
+            do_not_perform=False,
+        )
+        .filter(
+            Q(requested_product__isnull=True)
+            | Q(requested_product__product_type__iexact="medication")
+        )
+        .select_related("requested_product")
+        .order_by("id")
+    )
+
+
+def save_findings(
+    prescription: MedicationRequestPrescription,
+    context: CheckContext,
+    outcome: ClaudeOutcome,
+) -> list[DetectedIssue]:
+    encounter = prescription.encounter
+    issues = []
+    author = None
+    with transaction.atomic():
+        # Checks of one encounter save one at a time and see each other's issues.
+        list(Encounter.objects.select_for_update().filter(id=encounter.id).values("id"))
+        existing = existing_issue_identities(encounter)
+        for finding in outcome.findings:
+            refs = [
+                context.refs[ref]
+                for ref in dict.fromkeys(finding.refs)
+                if ref in context.refs
+            ]
+            if not any(ref.ref in context.new_refs for ref in refs):
+                continue
+            identities = frozenset(ref.identity for ref in refs)
+            if any(
+                issue.category == finding.category and identities <= issue.identities
+                for issue in existing
+            ):
+                continue
+            author = author or get_service_account()
+            detail = f"{finding.summary.strip()}\n{finding.detail.strip()}".strip()
+            issue = DetectedIssue.objects.create(
+                status=plugin_settings.ISSUE_STATUS,
+                category=finding.category,
+                severity=finding.severity,
+                detail=detail[:DETECTED_ISSUE_DETAIL_MAX_LENGTH],
+                encounter=encounter,
+                patient=encounter.patient,
+                meta={
+                    "source": SOURCE,
+                    "model": outcome.model,
+                    "request_id": outcome.request_id,
+                    "prescription": str(prescription.external_id),
+                },
+                created_by=author,
+                updated_by=author,
+            )
+            DetectedIssueResource.objects.bulk_create(
+                [
+                    DetectedIssueResource(
+                        detected_issue=issue,
+                        resource_type=ref.resource_type,
+                        resource_id=ref.external_id,
+                        metadata={"source": SOURCE},
+                        created_by=author,
+                        updated_by=author,
+                    )
+                    for ref in refs
+                    if ref.resource_type
+                ]
+            )
+            existing.append(ExistingIssue(finding.category, identities))
+            issues.append(issue)
+    return issues
+
+
+def run_check(prescription_id: int) -> list[DetectedIssue]:
+    prescription = (
+        MedicationRequestPrescription.objects.select_related("encounter__patient")
+        .filter(id=prescription_id)
+        .first()
+    )
+    if prescription is None:
+        return []
+    orders = prescription_orders(prescription)
+    if not orders:
+        return []
+    started = time.monotonic()
+    context = build_context(prescription.encounter, orders)
+    outcome = check_prescription(context.payload)
+    issues = save_findings(prescription, context, outcome)
+    logger.info(
+        "AI check of prescription %s: %s findings, %s issues raised, "
+        "%s ms in total, %s ms in %s",
+        prescription.external_id,
+        len(outcome.findings),
+        len(issues),
+        int((time.monotonic() - started) * 1000),
+        outcome.latency_ms,
+        outcome.model,
+    )
+    return issues
