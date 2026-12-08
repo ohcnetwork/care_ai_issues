@@ -249,11 +249,15 @@ class RunCheckTests(AiIssuesTestBase):
         self.assertEqual(
             (issue.category, issue.severity, issue.status), ("DRG", "high", "active")
         )
-        self.assertEqual(
-            issue.detail,
-            "Warfarin with aspirin: major bleeding risk\n"
-            "Both impair haemostasis. Avoid, or monitor INR closely.",
-        )
+        for resource in issue.resources.all():
+            self.assertEqual(
+                resource.metadata,
+                {
+                    "source": "care_ai_issues",
+                    "summary": "Warfarin with aspirin: major bleeding risk",
+                    "detail": "Both impair haemostasis. Avoid, or monitor INR closely.",
+                },
+            )
         self.assertEqual(issue.patient, self.patient)
         self.assertTrue(issue.created_by.is_service_account)
         self.assertFalse(issue.created_by.is_active)
@@ -308,6 +312,23 @@ class RunCheckTests(AiIssuesTestBase):
             ]
         ):
             second = run_check(prescription.id)
+        # The model was told about the dismissed issue and the orders it links.
+        (told,) = self.payload["existing_issues"]
+        current = {
+            order["drug"]: order["ref"] for order in self.payload["current_orders"]
+        }
+        self.assertCountEqual(
+            told.pop("refs"), [current["Warfarin"], current["Aspirin"]]
+        )
+        self.assertEqual(
+            told,
+            {
+                "category": "DRG",
+                "severity": "high",
+                "status": "entered_in_error",
+                "summary": "Warfarin with aspirin: major bleeding risk",
+            },
+        )
         self.assertEqual([issue.category for issue in second], ["DUPTHPY"])
         self.assertEqual(DetectedIssue.objects.count(), 2)
 

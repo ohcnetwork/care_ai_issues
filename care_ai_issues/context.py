@@ -316,6 +316,15 @@ def load_existing_issues(encounter: Encounter) -> list[tuple[DetectedIssue, list
     return [(issue, list(issue.resources.all())) for issue in issues]
 
 
+def issue_summary(resources):
+    """The summary an AI check left in the metadata of an issue's records."""
+    for resource in resources:
+        metadata = resource.metadata if isinstance(resource.metadata, dict) else {}
+        if isinstance(metadata.get("summary"), str):
+            return _truncate(metadata["summary"])
+    return None
+
+
 def existing_issue_identities(encounter: Encounter) -> list[ExistingIssue]:
     """What each issue of the encounter is about, to find repeats."""
     loaded = load_existing_issues(encounter)
@@ -491,7 +500,7 @@ def build_context(
                 "category": issue.category,
                 "severity": issue.severity,
                 "status": issue.status,
-                "detail": _truncate(issue.detail),
+                "summary": issue_summary(resources),
                 "refs": [
                     builder.by_external_id[resource.resource_id]
                     for resource in resources

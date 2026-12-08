@@ -12,7 +12,6 @@ from care.emr.models.medication_request import (
     MedicationRequest,
     MedicationRequestPrescription,
 )
-from care.emr.resources.detected_issue.spec import DETECTED_ISSUE_DETAIL_MAX_LENGTH
 from care.users.models import User
 from care_ai_issues.claude import ClaudeOutcome, check_prescription
 from care_ai_issues.context import (
@@ -27,6 +26,8 @@ from care_ai_issues.settings import plugin_settings
 logger = logging.getLogger(__name__)
 
 SOURCE = "care_ai_issues"
+MAX_SUMMARY_LENGTH = 200
+MAX_DETAIL_LENGTH = 2000
 
 
 def get_service_account() -> User:
@@ -90,12 +91,17 @@ def save_findings(
             ):
                 continue
             author = author or get_service_account()
-            detail = f"{finding.summary.strip()}\n{finding.detail.strip()}".strip()
+            # Detected issues have no text field: each linked record carries
+            # the explanation in its metadata.
+            metadata = {
+                "source": SOURCE,
+                "summary": finding.summary.strip()[:MAX_SUMMARY_LENGTH],
+                "detail": finding.detail.strip()[:MAX_DETAIL_LENGTH],
+            }
             issue = DetectedIssue.objects.create(
                 status=plugin_settings.ISSUE_STATUS,
                 category=finding.category,
                 severity=finding.severity,
-                detail=detail[:DETECTED_ISSUE_DETAIL_MAX_LENGTH],
                 encounter=encounter,
                 patient=encounter.patient,
                 meta={
@@ -113,7 +119,7 @@ def save_findings(
                         detected_issue=issue,
                         resource_type=ref.resource_type,
                         resource_id=ref.external_id,
-                        metadata={"source": SOURCE},
+                        metadata=metadata,
                         created_by=author,
                         updated_by=author,
                     )

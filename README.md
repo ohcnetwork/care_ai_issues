@@ -16,13 +16,19 @@ reports what it finds as **detected issues** on the encounter.
    - recent observations
    - existing issues
 4. Each finding becomes a `DetectedIssue` linked to the orders, allergies,
-   conditions and observations involved. Its `detail` holds a one-line summary
-   and the reason with a recommendation. The author is a service account
+   conditions and observations involved. The author is a service account
    (`care-ai-issues`, cannot sign in).
 5. The frontend shows each issue as an alert on the medication order it links.
 
-No new tables. The plugin writes to the existing `DetectedIssue` and
-`DetectedIssueResource` tables.
+No new tables and no migrations. The plugin writes to the existing
+`DetectedIssue` and `DetectedIssueResource` tables. The explanation goes in the
+`metadata` of each linked `DetectedIssueResource`:
+
+```json
+{"source": "care_ai_issues", "summary": "Warfarin + aspirin: bleeding risk", "detail": "Why, and what to do."}
+```
+
+The issue's `meta` records the model, the API request id and the prescription.
 
 What the plugin sends and skips:
 
@@ -36,8 +42,6 @@ What the plugin sends and skips:
 
 ## Requirements
 
-- The CARE backend with the `detail` field on `DetectedIssue` (migration
-  `emr.0090_detectedissue_detail`).
 - A running Celery worker.
 - An Anthropic API key.
 
@@ -48,7 +52,7 @@ Add the plug, in `plug_config.py`:
 ```python
 Plug(
     name="care_ai_issues",
-    package_name="git+https://github.com/<owner>/care_ai_issues.git",
+    package_name="git+https://github.com/ohcnetwork/care_ai_issues.git",
     version="@main",
     configs={},
 )
@@ -57,7 +61,7 @@ Plug(
 or with the environment:
 
 ```bash
-ADDITIONAL_PLUGS='[{"name":"care_ai_issues","package_name":"git+https://github.com/<owner>/care_ai_issues.git","version":"@main"}]'
+ADDITIONAL_PLUGS='[{"name":"care_ai_issues","package_name":"git+https://github.com/ohcnetwork/care_ai_issues.git","version":"@main"}]'
 ```
 
 Then run `python install_plugins.py` and restart the backend and Celery.
