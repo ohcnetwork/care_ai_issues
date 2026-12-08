@@ -19,7 +19,7 @@ from care_ai_issues.claude import (
     check_prescription,
 )
 from care_ai_issues.context import build_context
-from care_ai_issues.service import run_check
+from care_ai_issues.service import get_service_account, run_check
 
 WARFARIN = {
     "system": "http://snomed.info/sct",
@@ -360,6 +360,16 @@ class RunCheckTests(AiIssuesTestBase):
         ):
             run_check(self.prescription.id)
         self.assertFalse(DetectedIssue.objects.exists())
+
+
+class ServiceAccountTests(AiIssuesTestBase):
+    def test_account_is_named_care_clinical_safety_even_if_made_before(self):
+        user = get_service_account()
+        self.assertEqual(user.get_full_name(), "Care Clinical Safety")
+        self.assertFalse(user.has_usable_password())
+        user.first_name, user.last_name = "Claude", "AI Check"
+        user.save()
+        self.assertEqual(get_service_account().get_full_name(), "Care Clinical Safety")
 
 
 class ContextTests(AiIssuesTestBase):

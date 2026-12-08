@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 SOURCE = "care_ai_issues"
 MAX_SUMMARY_LENGTH = 200
 MAX_DETAIL_LENGTH = 2000
+# Shown as the author of the issues.
+SERVICE_ACCOUNT_FIRST_NAME = "Care"
+SERVICE_ACCOUNT_LAST_NAME = "Clinical Safety"
 
 
 def get_service_account() -> User:
@@ -35,8 +38,8 @@ def get_service_account() -> User:
     user, created = User.objects.get_or_create(
         username=plugin_settings.SERVICE_ACCOUNT_USERNAME,
         defaults={
-            "first_name": "Claude",
-            "last_name": "AI Check",
+            "first_name": SERVICE_ACCOUNT_FIRST_NAME,
+            "last_name": SERVICE_ACCOUNT_LAST_NAME,
             "is_service_account": True,
             "is_active": False,
         },
@@ -44,6 +47,14 @@ def get_service_account() -> User:
     if created:
         user.set_unusable_password()
         user.save(update_fields=["password"])
+    elif (user.first_name, user.last_name) != (
+        SERVICE_ACCOUNT_FIRST_NAME,
+        SERVICE_ACCOUNT_LAST_NAME,
+    ):
+        # Accounts made before the rename keep their old name otherwise.
+        user.first_name = SERVICE_ACCOUNT_FIRST_NAME
+        user.last_name = SERVICE_ACCOUNT_LAST_NAME
+        user.save(update_fields=["first_name", "last_name"])
     return user
 
 
