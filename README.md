@@ -16,17 +16,36 @@ reports what it finds as **detected issues** on the encounter.
    - recent observations
    - existing issues
 4. Each finding becomes a `DetectedIssue` linked to the orders, allergies,
-   conditions and observations involved. The author is a service account
-   (`care-ai-issues`, cannot sign in).
-5. The frontend shows each issue as an alert on the medication order it links.
+   conditions and observations involved. Its note holds the explanation. The
+   author is a service account (`care-ai-issues`, cannot sign in).
+5. The frontend shows each issue as an alert on the medication order it links,
+   and the note when the issue is opened.
 
 No new tables and no migrations. The plugin writes to the existing
-`DetectedIssue` and `DetectedIssueResource` tables. The explanation goes in the
-`metadata` of each linked `DetectedIssueResource`:
+`DetectedIssue` and `DetectedIssueResource` tables.
+
+The explanation goes in the `note` of the issue, which CARE shows as Markdown:
+the summary in bold, then the detail.
+
+```markdown
+**Warfarin with aspirin: major bleeding risk**
+
+Both impair haemostasis. Avoid, or monitor INR closely.
+```
+
+The model writes plain text. Characters that would format it as Markdown are
+escaped, so the note shows the text as written. A clinician can edit the note.
+
+The same text also goes, unescaped, in the `metadata` of each linked
+`DetectedIssueResource`. It stays as the model wrote it, and the next check
+reads the summary from there to know what was raised before:
 
 ```json
-{"source": "care_ai_issues", "summary": "Warfarin + aspirin: bleeding risk", "detail": "Why, and what to do."}
+{"source": "care_ai_issues", "summary": "Warfarin with aspirin: major bleeding risk", "detail": "Why, and what to do."}
 ```
+
+On a CARE backend without the note (before ohcnetwork/care#3919), the
+explanation goes in the `metadata` only.
 
 The issue's `meta` records the model, the API request id and the prescription.
 

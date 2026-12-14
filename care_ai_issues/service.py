@@ -1,6 +1,7 @@
 """Checks one prescription and saves what the model finds as detected issues."""
 
 import logging
+import re
 import time
 
 from django.db import transaction
@@ -31,6 +32,30 @@ MAX_DETAIL_LENGTH = 2000
 # Shown as the author of the issues.
 SERVICE_ACCOUNT_FIRST_NAME = "Care"
 SERVICE_ACCOUNT_LAST_NAME = "Clinical Safety"
+
+# CARE has the note of an issue since ohcnetwork/care#3919. On an older backend
+# the explanation stays in the metadata of the linked records only.
+ISSUE_HAS_NOTE = hasattr(DetectedIssue, "note")
+
+# CARE shows the note as Markdown, and the model writes plain text. These
+# characters would format it: "1 g * 6 doses * 2 days" would lose its asterisks
+# to italics, and a line that starts with ">" would lose the sign to a quote.
+MARKDOWN_INLINE = re.compile(r"([\\`*_\[\]])")
+MARKDOWN_LINE_START = re.compile(r"^(\s*)([#>])", re.MULTILINE)
+
+
+def as_markdown_text(text: str) -> str:
+    """Plain text that Markdown shows as it was written."""
+    text = MARKDOWN_INLINE.sub(r"\\\1", text)
+    return MARKDOWN_LINE_START.sub(r"\1\\\2", text)
+
+
+def finding_note(summary: str, detail: str) -> str:
+    """The explanation of a finding, as the note of its issue."""
+    # The summary is one line, in bold. A line break would end the bold.
+    summary = as_markdown_text(" ".join(summary.split()))
+    parts = [f"**{summary}**" if summary else "", as_markdown_text(detail)]
+    return "\n\n".join(part for part in parts if part)
 
 
 def get_service_account() -> User:
@@ -102,14 +127,15 @@ def save_findings(
             ):
                 continue
             author = author or get_service_account()
-            # Detected issues have no text field: each linked record carries
-            # the explanation in its metadata.
-            metadata = {
-                "source": SOURCE,
-                "summary": finding.summary.strip()[:MAX_SUMMARY_LENGTH],
-                "detail": finding.detail.strip()[:MAX_DETAIL_LENGTH],
-            }
+            summary = finding.summary.strip()[:MAX_SUMMARY_LENGTH]
+            detail = finding.detail.strip()[:MAX_DETAIL_LENGTH]
+            # Each linked record keeps the explanation as the model wrote it.
+            # A clinician can edit the note; the next check reads the summary
+            # from here to know what was raised before.
+            metadata = {"source": SOURCE, "summary": summary, "detail": detail}
+            note = {"note": finding_note(summary, detail)} if ISSUE_HAS_NOTE else {}
             issue = DetectedIssue.objects.create(
+                **note,
                 status=plugin_settings.ISSUE_STATUS,
                 category=finding.category,
                 severity=finding.severity,
