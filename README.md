@@ -24,8 +24,8 @@ reports what it finds as **detected issues** on the encounter.
 No new tables and no migrations. The plugin writes to the existing
 `DetectedIssue` and `DetectedIssueResource` tables.
 
-The explanation goes in the `note` of the issue, which CARE shows as Markdown:
-the summary in bold, then the detail.
+The model writes the explanation in Markdown, and it goes in the `note` of the
+issue: a summary in bold, then why it is a problem and what to do.
 
 ```markdown
 **Warfarin with aspirin: major bleeding risk**
@@ -33,19 +33,8 @@ the summary in bold, then the detail.
 Both impair haemostasis. Avoid, or monitor INR closely.
 ```
 
-The model writes plain text. Characters that would format it as Markdown are
-escaped, so the note shows the text as written. A clinician can edit the note.
-
-The same text also goes, unescaped, in the `metadata` of each linked
-`DetectedIssueResource`. It stays as the model wrote it, and the next check
-reads the summary from there to know what was raised before:
-
-```json
-{"source": "care_ai_issues", "summary": "Warfarin with aspirin: major bleeding risk", "detail": "Why, and what to do."}
-```
-
-On a CARE backend without the note (before ohcnetwork/care#3919), the
-explanation goes in the `metadata` only.
+A clinician can edit the note. The next check reads it to know what was raised
+before.
 
 The issue's `meta` records the model, the API request id and the prescription.
 
@@ -61,6 +50,7 @@ What the plugin sends and skips:
 
 ## Requirements
 
+- A CARE backend where detected issues have a note (ohcnetwork/care#3919).
 - A running Celery worker.
 - An Anthropic API key.
 

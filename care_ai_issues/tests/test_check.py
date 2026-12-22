@@ -64,6 +64,11 @@ DOSAGE = {
     },
 }
 
+INTERACTION_NOTE = (
+    "**Warfarin with aspirin: major bleeding risk**\n\n"
+    "Both impair haemostasis. Avoid, or monitor INR closely."
+)
+
 
 def refs_by_drug(payload):
     # New orders come last, so a drug ordered again maps to its new order.
@@ -204,8 +209,7 @@ class PrescriptionTriggerTests(AiIssuesTestBase):
                     Finding(
                         category="DRG",
                         severity="high",
-                        summary="Warfarin with aspirin: major bleeding risk",
-                        detail="Both impair haemostasis. Avoid, or monitor INR closely.",
+                        note=INTERACTION_NOTE,
                         refs=[refs["Warfarin"], refs["Aspirin"]],
                     )
                 ]
@@ -234,8 +238,7 @@ class RunCheckTests(AiIssuesTestBase):
             **{
                 "category": "DRG",
                 "severity": "high",
-                "summary": "Warfarin with aspirin: major bleeding risk",
-                "detail": "Both impair haemostasis. Avoid, or monitor INR closely.",
+                "note": INTERACTION_NOTE,
                 "refs": [by_drug["Warfarin"], by_drug["Aspirin"]],
                 **overrides,
             }
@@ -249,21 +252,9 @@ class RunCheckTests(AiIssuesTestBase):
         self.assertEqual(
             (issue.category, issue.severity, issue.status), ("DRG", "high", "active")
         )
-        # The note is what a clinician reads: the summary in bold, then the detail.
-        self.assertEqual(
-            issue.note,
-            "**Warfarin with aspirin: major bleeding risk**\n\n"
-            "Both impair haemostasis. Avoid, or monitor INR closely.",
-        )
+        self.assertEqual(issue.note, INTERACTION_NOTE)
         for resource in issue.resources.all():
-            self.assertEqual(
-                resource.metadata,
-                {
-                    "source": "care_ai_issues",
-                    "summary": "Warfarin with aspirin: major bleeding risk",
-                    "detail": "Both impair haemostasis. Avoid, or monitor INR closely.",
-                },
-            )
+            self.assertEqual(resource.metadata, {"source": "care_ai_issues"})
         self.assertEqual(issue.patient, self.patient)
         self.assertTrue(issue.created_by.is_service_account)
         self.assertFalse(issue.created_by.is_active)
@@ -276,46 +267,6 @@ class RunCheckTests(AiIssuesTestBase):
                 ("medication_request", self.warfarin.external_id),
                 ("medication_request", self.aspirin.external_id),
             ],
-        )
-
-    def test_note_shows_the_text_of_the_model_as_written(self):
-        """Markdown must not format, or drop, characters of the explanation."""
-        detail = (
-            ">4 g in 24 h risks bleeding. See [the guide](http://example.com).\n"
-            "# Reduce to q6h_prn_max."
-        )
-        with self.model_returns(
-            lambda refs: [
-                self.interaction(
-                    refs,
-                    summary="Aspirin 1 g * 6 doses:\nabove the daily maximum",
-                    detail=detail,
-                )
-            ]
-        ):
-            issues = run_check(self.prescription.id)
-        issue = DetectedIssue.objects.get(external_id=issues[0].external_id)
-        self.assertEqual(
-            issue.note,
-            "**Aspirin 1 g \\* 6 doses: above the daily maximum**\n\n"
-            "\\>4 g in 24 h risks bleeding. "
-            "See \\[the guide\\](http://example.com).\n"
-            "\\# Reduce to q6h\\_prn\\_max.",
-        )
-        # The linked records keep the text as the model wrote it.
-        self.assertEqual(issue.resources.first().metadata["detail"], detail)
-
-    def test_backend_without_notes_keeps_the_explanation_in_the_metadata(self):
-        with (
-            patch("care_ai_issues.service.ISSUE_HAS_NOTE", new=False),
-            self.model_returns(lambda refs: [self.interaction(refs)]),
-        ):
-            issues = run_check(self.prescription.id)
-        issue = DetectedIssue.objects.get(external_id=issues[0].external_id)
-        self.assertIsNone(issue.note)
-        self.assertEqual(
-            issue.resources.first().metadata["summary"],
-            "Warfarin with aspirin: major bleeding risk",
         )
 
     def test_no_findings_raise_no_issues(self):
@@ -372,7 +323,7 @@ class RunCheckTests(AiIssuesTestBase):
                 "category": "DRG",
                 "severity": "high",
                 "status": "entered_in_error",
-                "summary": "Warfarin with aspirin: major bleeding risk",
+                "note": " ".join(INTERACTION_NOTE.split()),
             },
         )
         self.assertEqual([issue.category for issue in second], ["DUPTHPY"])
