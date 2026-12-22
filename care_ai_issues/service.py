@@ -26,8 +26,7 @@ from care_ai_issues.settings import plugin_settings
 logger = logging.getLogger(__name__)
 
 SOURCE = "care_ai_issues"
-MAX_SUMMARY_LENGTH = 200
-MAX_DETAIL_LENGTH = 2000
+MAX_NOTE_LENGTH = 2000
 # Shown as the author of the issues.
 SERVICE_ACCOUNT_FIRST_NAME = "Care"
 SERVICE_ACCOUNT_LAST_NAME = "Clinical Safety"
@@ -102,17 +101,11 @@ def save_findings(
             ):
                 continue
             author = author or get_service_account()
-            # Detected issues have no text field: each linked record carries
-            # the explanation in its metadata.
-            metadata = {
-                "source": SOURCE,
-                "summary": finding.summary.strip()[:MAX_SUMMARY_LENGTH],
-                "detail": finding.detail.strip()[:MAX_DETAIL_LENGTH],
-            }
             issue = DetectedIssue.objects.create(
                 status=plugin_settings.ISSUE_STATUS,
                 category=finding.category,
                 severity=finding.severity,
+                note=finding.note.strip()[:MAX_NOTE_LENGTH],
                 encounter=encounter,
                 patient=encounter.patient,
                 meta={
@@ -130,7 +123,7 @@ def save_findings(
                         detected_issue=issue,
                         resource_type=ref.resource_type,
                         resource_id=ref.external_id,
-                        metadata=metadata,
+                        metadata={"source": SOURCE},
                         created_by=author,
                         updated_by=author,
                     )

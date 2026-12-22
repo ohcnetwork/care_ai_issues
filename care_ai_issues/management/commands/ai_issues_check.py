@@ -24,8 +24,7 @@ class Command(BaseCommand):
         elapsed = int((time.monotonic() - started) * 1000)
         self.stdout.write(f"{len(issues)} issue(s) raised in {elapsed} ms")
         for issue in issues:
-            metadata = issue.resources.first().metadata
             self.stdout.write(
-                f"- [{issue.severity}] {issue.category}: {metadata['summary']}\n"
-                f"  {metadata['detail']} ({issue.external_id})"
+                f"- [{issue.severity}] {issue.category} ({issue.external_id})\n"
+                f"{issue.note}\n"
             )

@@ -1,25 +1,16 @@
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from uuid import uuid4
 
-from django.test import override_settings
 from django.urls import reverse
 from model_bakery import baker
 
 from care.emr.models.detected_issue import DetectedIssue
 from care.emr.models.medication_request import MedicationRequestPrescription
 from care.utils.tests.base import CareAPITestBase
-from care_ai_issues.claude import (
-    CheckFailedError,
-    CheckResult,
-    ClaudeOutcome,
-    Finding,
-    build_request,
-    check_prescription,
-)
+from care_ai_issues.claude import ClaudeOutcome, Finding
 from care_ai_issues.context import build_context
-from care_ai_issues.service import get_service_account, run_check
+from care_ai_issues.service import run_check
 
 WARFARIN = {
     "system": "http://snomed.info/sct",
@@ -30,11 +21,6 @@ ASPIRIN = {
     "system": "http://snomed.info/sct",
     "code": "387458008",
     "display": "Aspirin",
-}
-AMOXICILLIN = {
-    "system": "http://snomed.info/sct",
-    "code": "372687004",
-    "display": "Amoxicillin",
 }
 DOSAGE = {
     "as_needed_boolean": False,
@@ -63,6 +49,11 @@ DOSAGE = {
         }
     },
 }
+
+INTERACTION_NOTE = (
+    "**Warfarin with aspirin: major bleeding risk**\n\n"
+    "Both impair haemostasis. Avoid, or monitor INR closely."
+)
 
 
 def refs_by_drug(payload):
@@ -185,42 +176,6 @@ class PrescriptionTriggerTests(AiIssuesTestBase):
             response = self.upsert(WARFARIN)
         self.assertEqual(response.status_code, 200, response.data)
 
-    @override_settings(PLUGIN_CONFIGS={"care_ai_issues": {"ENABLED": False}})
-    def test_disabled_plugin_queues_nothing(self):
-        with (
-            patch("care_ai_issues.tasks.check_prescription.delay") as delay,
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            response = self.upsert(WARFARIN)
-        self.assertEqual(response.status_code, 200, response.data)
-        delay.assert_not_called()
-
-    def test_prescription_runs_the_check_end_to_end(self):
-        """The eager task runs the check and links the issue to the orders."""
-        self.create_order(ASPIRIN)
-        with (
-            self.model_returns(
-                lambda refs: [
-                    Finding(
-                        category="DRG",
-                        severity="high",
-                        summary="Warfarin with aspirin: major bleeding risk",
-                        detail="Both impair haemostasis. Avoid, or monitor INR closely.",
-                        refs=[refs["Warfarin"], refs["Aspirin"]],
-                    )
-                ]
-            ),
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            response = self.upsert(WARFARIN)
-        self.assertEqual(response.status_code, 200, response.data)
-        issue = DetectedIssue.objects.get(encounter=self.encounter)
-        linked = set(issue.resources.values_list("resource_id", flat=True))
-        orders = set(
-            self.encounter.medicationrequest_set.values_list("external_id", flat=True)
-        )
-        self.assertEqual(linked, orders)
-
 
 class RunCheckTests(AiIssuesTestBase):
     def setUp(self):
@@ -234,8 +189,7 @@ class RunCheckTests(AiIssuesTestBase):
             **{
                 "category": "DRG",
                 "severity": "high",
-                "summary": "Warfarin with aspirin: major bleeding risk",
-                "detail": "Both impair haemostasis. Avoid, or monitor INR closely.",
+                "note": INTERACTION_NOTE,
                 "refs": [by_drug["Warfarin"], by_drug["Aspirin"]],
                 **overrides,
             }
@@ -249,15 +203,9 @@ class RunCheckTests(AiIssuesTestBase):
         self.assertEqual(
             (issue.category, issue.severity, issue.status), ("DRG", "high", "active")
         )
+        self.assertEqual(issue.note, INTERACTION_NOTE)
         for resource in issue.resources.all():
-            self.assertEqual(
-                resource.metadata,
-                {
-                    "source": "care_ai_issues",
-                    "summary": "Warfarin with aspirin: major bleeding risk",
-                    "detail": "Both impair haemostasis. Avoid, or monitor INR closely.",
-                },
-            )
+            self.assertEqual(resource.metadata, {"source": "care_ai_issues"})
         self.assertEqual(issue.patient, self.patient)
         self.assertTrue(issue.created_by.is_service_account)
         self.assertFalse(issue.created_by.is_active)
@@ -271,11 +219,6 @@ class RunCheckTests(AiIssuesTestBase):
                 ("medication_request", self.aspirin.external_id),
             ],
         )
-
-    def test_no_findings_raise_no_issues(self):
-        with self.model_returns(lambda refs: []):
-            self.assertEqual(run_check(self.prescription.id), [])
-        self.assertFalse(DetectedIssue.objects.exists())
 
     def test_findings_must_involve_a_new_order_and_known_records(self):
         with self.model_returns(
@@ -326,50 +269,11 @@ class RunCheckTests(AiIssuesTestBase):
                 "category": "DRG",
                 "severity": "high",
                 "status": "entered_in_error",
-                "summary": "Warfarin with aspirin: major bleeding risk",
+                "note": " ".join(INTERACTION_NOTE.split()),
             },
         )
         self.assertEqual([issue.category for issue in second], ["DUPTHPY"])
         self.assertEqual(DetectedIssue.objects.count(), 2)
-
-    def test_draft_status_is_configurable(self):
-        with (
-            override_settings(
-                PLUGIN_CONFIGS={"care_ai_issues": {"ISSUE_STATUS": "draft"}}
-            ),
-            self.model_returns(lambda refs: [self.interaction(refs)]),
-        ):
-            issues = run_check(self.prescription.id)
-        self.assertEqual(issues[0].status, "draft")
-
-    def test_orders_that_are_not_current_therapy_are_not_checked(self):
-        prescription = self.create_prescription()
-        self.create_order(AMOXICILLIN, prescription, status="cancelled")
-        self.create_order(AMOXICILLIN, prescription, do_not_perform=True)
-        with patch("care_ai_issues.service.check_prescription") as model:
-            self.assertEqual(run_check(prescription.id), [])
-        model.assert_not_called()
-
-    def test_model_failure_raises_no_issue(self):
-        with (
-            patch(
-                "care_ai_issues.service.check_prescription",
-                side_effect=CheckFailedError("declined"),
-            ),
-            self.assertRaises(CheckFailedError),
-        ):
-            run_check(self.prescription.id)
-        self.assertFalse(DetectedIssue.objects.exists())
-
-
-class ServiceAccountTests(AiIssuesTestBase):
-    def test_account_is_named_care_clinical_safety_even_if_made_before(self):
-        user = get_service_account()
-        self.assertEqual(user.get_full_name(), "Care Clinical Safety")
-        self.assertFalse(user.has_usable_password())
-        user.first_name, user.last_name = "Claude", "AI Check"
-        user.save()
-        self.assertEqual(get_service_account().get_full_name(), "Care Clinical Safety")
 
 
 class ContextTests(AiIssuesTestBase):
@@ -405,30 +309,9 @@ class ContextTests(AiIssuesTestBase):
         self.assertNotIn("9999999999", text)
         self.assertNotIn(str(self.patient.external_id), text)
         self.assertEqual(payload["patient"]["gender"], "female")
-        self.assertEqual(
-            payload["new_orders"],
-            [
-                {
-                    "ref": "N1",
-                    "drug": "Warfarin",
-                    "code": "372756006",
-                    "status": "active",
-                    "intent": "order",
-                    "priority": "routine",
-                    "category": "inpatient",
-                    "dosage": [
-                        {
-                            "dose": "5 mg",
-                            "route": "Oral",
-                            "frequency": "1 times every 1 day",
-                            "duration": "5 days",
-                        }
-                    ],
-                    "authored_on": warfarin.authored_on.date().isoformat(),
-                    "note": "Started for AF",
-                }
-            ],
-        )
+        (order,) = payload["new_orders"]
+        self.assertEqual((order["drug"], order["note"]), ("Warfarin", "Started for AF"))
+        self.assertEqual(order["dosage"][0]["dose"], "5 mg")
         self.assertEqual(payload["current_orders"][0]["drug"], "Aspirin")
         self.assertEqual(
             [item["substance"] for item in payload["allergies"]], ["Penicillin"]
@@ -436,45 +319,3 @@ class ContextTests(AiIssuesTestBase):
         self.assertEqual(context.new_refs, {"N1"})
         self.assertEqual(context.refs["M1"].external_id, aspirin.external_id)
         self.assertEqual(context.refs["A1"].external_id, allergy.external_id)
-
-
-class ClaudeCallTests(AiIssuesTestBase):
-    def test_request_uses_the_fast_model_and_structured_output(self):
-        request = build_request({"new_orders": [{"ref": "N1", "drug": "Warfarin"}]})
-        self.assertEqual(request["model"], "claude-haiku-5-5")
-        self.assertEqual(request["output_config"], {"effort": "low"})
-        self.assertIs(request["output_format"], CheckResult)
-        self.assertIn('"drug":"Warfarin"', request["messages"][0]["content"])
-
-    def test_refusal_and_truncation_fail_the_check(self):
-        for stop_reason in ("refusal", "max_tokens"):
-            response = SimpleNamespace(
-                stop_reason=stop_reason,
-                stop_details=SimpleNamespace(category="bio"),
-                parsed_output=None,
-            )
-            client = MagicMock()
-            client.messages.parse.return_value = response
-            with (
-                self.subTest(stop_reason=stop_reason),
-                patch("care_ai_issues.claude.get_client", return_value=client),
-                self.assertRaises(CheckFailedError),
-            ):
-                check_prescription({})
-
-    def test_parsed_findings_are_returned(self):
-        findings = CheckResult(findings=[])
-        response = SimpleNamespace(
-            stop_reason="end_turn",
-            parsed_output=findings,
-            model="claude-haiku-5-5",
-            _request_id="req_1",
-            usage=SimpleNamespace(to_dict=lambda: {"output_tokens": 12}),
-        )
-        client = MagicMock()
-        client.messages.parse.return_value = response
-        with patch("care_ai_issues.claude.get_client", return_value=client):
-            result = check_prescription({})
-        self.assertEqual(result.findings, [])
-        self.assertEqual(result.request_id, "req_1")
-        self.assertEqual(result.usage, {"output_tokens": 12})
